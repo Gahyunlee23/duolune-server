@@ -1,0 +1,22 @@
+services:
+  postgres:
+    # Must be 18+ because the schema uses uuidv7()
+    image: postgres:18
+    container_name: duolune-postgres
+    environment:
+      POSTGRES_USER: duolune
+      POSTGRES_PASSWORD: duolune
+      POSTGRES_DB: duolune
+    ports:
+      - "5432:5432"
+    volumes:
+      # Postgres 18 images keep versioned data under /var/lib/postgresql
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U duolune -d duolune"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
