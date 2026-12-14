@@ -1,7 +1,7 @@
 include .env
 export
 
-COMPOSE := docker compose -f deploy/compose.yaml
+COMPOSE := docker compose --env-file .env -f deploy/compose.yaml
 GOOSE   := goose -dir db/migrations postgres "$(DATABASE_URL)"
 
 .PHONY: db-up db-down db-reset migrate-up migrate-down migrate-status migrate-new
