@@ -114,7 +114,7 @@ CREATE INDEX invites_circle_id_idx ON invites (circle_id);
 
 CREATE TABLE entries (
     id               uuid PRIMARY KEY DEFAULT uuidv7(),
-    circle_id        uuid NOT NULL REFERENCES circles(id) ON DELETE CASCADE,
+    circle_id        uuid REFERENCES circles(id) ON DELETE CASCADE, -- NULL = private; set once (trigger)
     author_id        uuid NOT NULL REFERENCES users(id),
     title            text,                          -- translated via the translations cache (hash computed in app)
     source_language  text NOT NULL,
@@ -122,8 +122,9 @@ CREATE TABLE entries (
     status           text NOT NULL DEFAULT 'draft',
     version          int  NOT NULL DEFAULT 1,       -- optimistic locking for autosave (If-Match style)
     show_edit_notice boolean NOT NULL DEFAULT true, -- reader sees "edited" when changed after publish
-    published_at     timestamptz,
-    edited_at        timestamptz,                   -- last content edit after publish
+    published_at     timestamptz,                   -- finished writing (private or shared)
+    shared_at        timestamptz,                   -- became readable by the circle; feed order
+    edited_at        timestamptz,                   -- last content edit after publish (after sharing, if shared)
     created_at       timestamptz NOT NULL DEFAULT now(),
     updated_at       timestamptz NOT NULL DEFAULT now(),
     deleted_at       timestamptz,
@@ -132,13 +133,18 @@ CREATE TABLE entries (
     CONSTRAINT entries_status_check CHECK (status IN ('draft', 'published')),
     CONSTRAINT entries_published_at_check
         CHECK ((status = 'published') = (published_at IS NOT NULL)),
+    CONSTRAINT entries_shared_at_check
+        CHECK ((shared_at IS NOT NULL) = (circle_id IS NOT NULL AND status = 'published')),
     CONSTRAINT entries_edited_at_check
         CHECK (edited_at IS NULL OR published_at IS NOT NULL),
     CONSTRAINT entries_version_check CHECK (version >= 1)
 );
 -- circle feed: newest published entries
-CREATE INDEX entries_circle_id_published_at_idx ON entries (circle_id, published_at DESC)
-    WHERE status = 'published' AND deleted_at IS NULL;
+CREATE INDEX entries_circle_id_shared_at_idx ON entries (circle_id, shared_at DESC)
+    WHERE shared_at IS NOT NULL AND deleted_at IS NULL;
+-- "my private diary"
+CREATE INDEX entries_author_id_private_idx ON entries (author_id, published_at DESC)
+    WHERE circle_id IS NULL AND status = 'published' AND deleted_at IS NULL;
 -- "my drafts" list, most recently autosaved first
 CREATE INDEX entries_author_id_updated_at_idx ON entries (author_id, updated_at DESC)
     WHERE status = 'draft' AND deleted_at IS NULL;
@@ -270,6 +276,38 @@ CREATE TABLE entry_reads (                          -- read receipts (one row pe
     PRIMARY KEY (entry_id, user_id)
 );
 
+-- Sharing is one-way: comments and reactions would otherwise be stranded.
+-- +goose StatementBegin
+CREATE FUNCTION keep_entry_circle() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.circle_id IS NOT NULL AND NEW.circle_id IS DISTINCT FROM OLD.circle_id THEN
+        RAISE EXCEPTION 'a shared entry cannot change circle' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION require_shared_entry() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM entries WHERE id = NEW.entry_id AND shared_at IS NOT NULL) THEN
+        RAISE EXCEPTION 'entry is not shared' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+
+CREATE TRIGGER entries_keep_circle BEFORE UPDATE OF circle_id ON entries
+    FOR EACH ROW EXECUTE FUNCTION keep_entry_circle();
+CREATE TRIGGER comments_require_shared BEFORE INSERT ON comments
+    FOR EACH ROW EXECUTE FUNCTION require_shared_entry();
+CREATE TRIGGER reactions_require_shared BEFORE INSERT ON reactions
+    FOR EACH ROW EXECUTE FUNCTION require_shared_entry();
+
 -- ============================================================
 -- Safety: block and report (App Store Review Guideline 1.2, UGC)
 -- ============================================================
@@ -368,4 +406,6 @@ DROP TABLE IF EXISTS circles;
 DROP TABLE IF EXISTS device_tokens;
 DROP TABLE IF EXISTS refresh_tokens;
 DROP TABLE IF EXISTS users;
+DROP FUNCTION IF EXISTS require_shared_entry();
+DROP FUNCTION IF EXISTS keep_entry_circle();
 DROP FUNCTION IF EXISTS set_updated_at();

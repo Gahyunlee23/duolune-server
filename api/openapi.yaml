@@ -1,0 +1,371 @@
+openapi: 3.1.0
+info:
+  title: Duolune API
+  version: 0.1.0-draft
+  description: |
+    Phase 1: auth, circles/invites, entries/paragraphs, draft autosave.
+    **Draft, pending review.**
+
+    ## Conventions
+    JSON, snake_case. Timestamps are RFC 3339 UTC. IDs are UUIDs. Language tags are BCP-47.
+    Request bodies are limited to 1 MiB; unknown fields are rejected.
+
+    ## Errors
+    `application/problem+json` (RFC 9457) with a stable `code`. Clients switch on `code`, never on text.
+
+    | status | code |
+    |---|---|
+    | 400 | invalid_request, idempotency_key_required |
+    | 401 | unauthorized, invalid_apple_token, invalid_refresh_token |
+    | 404 | not_found (also used for resources you may not see) |
+    | 409 | version_conflict, idempotency_in_progress, already_shared |
+    | 422 | validation_failed, idempotency_key_reused, invite_unusable |
+    | 429 | rate_limited |
+    | 500 | internal |
+
+    ## Pagination
+    Keyset cursors: `?limit=` (default 20, max 100) and `?cursor=`.
+    Responses are `{items, next_cursor}`; `next_cursor` is null on the last page.
+    Cursors are opaque.
+
+    ## Idempotency-Key
+    Required on authenticated POSTs. A UUID, new for each user action, reused on retries.
+    - Scoped per user, kept 24h.
+    - Same key and same request: the stored response is replayed with `Idempotency-Replayed: true`.
+    - Same key, different method, path or body: 422 `idempotency_key_reused`.
+    - First request still running: 409 `idempotency_in_progress`.
+    - 5xx responses are not stored, so the same key can be retried.
+    Not used on `/auth/*` (tokens must not be stored). PUT is made safe by `version`.
+
+    ## Visibility
+    `status` says whether writing is finished; `circle_id` says who can read.
+    - `circle_id` null: private, author only. No translation, comments or reactions.
+    - `circle_id` set: members read it once published (`shared_at`); translation starts then.
+
+    Sharing is one-way. A `circle_id` can never be removed or changed, also on a draft.
+
+    ## Autosave
+    `PUT /entries/{id}` sends the whole document with the `version` it was based on.
+    Paragraphs are created, edited, reordered and removed by this one call; array order is position.
+    The client generates paragraph IDs.
+    Empty paragraph bodies are allowed in drafts, not in published entries. On 409 `version_conflict`, GET the entry and reconcile.
+
+    ## Highlight offsets
+    Offsets into a paragraph `body` count **Unicode code points** (Swift `unicodeScalars`,
+    Go `[]rune`), not UTF-16 units or grapheme clusters. Range is half-open `[start, end)`.
+    `body` is stored NFC-normalized with LF line endings and trimmed, so compute offsets
+    on the body returned by the server.
+
+    ## Refresh tokens
+    Single use. Each refresh returns a new one. Reusing a rotated token revokes the whole
+    session, so the client must serialize refreshes and persist the new token immediately.
+servers:
+  - url: http://localhost:8080/v1
+security:
+  - bearer: []
+paths:
+  /auth/apple:
+    post:
+      summary: Sign in with Apple (creates the user on first sign-in)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identity_token, nonce]
+              properties:
+                identity_token: {type: string}
+                nonce: {type: string, description: "Raw nonce. The app passes its lowercase hex SHA-256 to Apple."}
+                display_name: {type: string, maxLength: 50, description: Used on first sign-in only}
+                preferred_language: {type: string, description: "Used on first sign-in only, default en"}
+      responses:
+        "200": {$ref: "#/components/responses/Session"}
+        default: {$ref: "#/components/responses/Problem"}
+  /auth/refresh:
+    post:
+      summary: Rotate refresh token
+      security: []
+      requestBody: {$ref: "#/components/requestBodies/Refresh"}
+      responses:
+        "200": {$ref: "#/components/responses/Session"}
+        default: {$ref: "#/components/responses/Problem"}
+  /auth/logout:
+    post:
+      summary: Revoke this session
+      security: []
+      requestBody: {$ref: "#/components/requestBodies/Refresh"}
+      responses:
+        "204": {description: Revoked, or token unknown}
+        default: {$ref: "#/components/responses/Problem"}
+  /me:
+    get:
+      summary: Current user
+      responses:
+        "200":
+          description: OK
+          content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}
+        default: {$ref: "#/components/responses/Problem"}
+  /circles:
+    get:
+      summary: My circles
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/Circle"}}
+                  next_cursor: {type: [string, "null"]}
+        default: {$ref: "#/components/responses/Problem"}
+    post:
+      summary: Create a circle (caller becomes owner)
+      parameters: [{$ref: "#/components/parameters/IdempotencyKey"}]
+      requestBody:
+        content: {application/json: {schema: {type: object, properties: {name: {type: string, maxLength: 50}}}}}
+      responses:
+        "201":
+          description: Created
+          content: {application/json: {schema: {$ref: "#/components/schemas/Circle"}}}
+        default: {$ref: "#/components/responses/Problem"}
+  /circles/{circle_id}/invites:
+    parameters: [{$ref: "#/components/parameters/CircleID"}]
+    post:
+      summary: Issue a single-use invite code (any member; valid 7 days)
+      parameters: [{$ref: "#/components/parameters/IdempotencyKey"}]
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: {type: string}
+                  expires_at: {type: string, format: date-time}
+        default: {$ref: "#/components/responses/Problem"}
+  /invites/redeem:
+    post:
+      summary: Join a circle with a code (10 attempts per 10 minutes; members do not consume it)
+      parameters: [{$ref: "#/components/parameters/IdempotencyKey"}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [code], properties: {code: {type: string}}}}}
+      responses:
+        "200":
+          description: Joined
+          content: {application/json: {schema: {$ref: "#/components/schemas/Circle"}}}
+        default: {$ref: "#/components/responses/Problem"}
+  /entries:
+    post:
+      summary: Create a private draft
+      parameters: [{$ref: "#/components/parameters/IdempotencyKey"}]
+      requestBody: {$ref: "#/components/requestBodies/NewEntry"}
+      responses:
+        "201": {$ref: "#/components/responses/Entry"}
+        default: {$ref: "#/components/responses/Problem"}
+  /me/entries:
+    get:
+      summary: My private published entries, newest first
+      parameters:
+        - {$ref: "#/components/parameters/Limit"}
+        - {$ref: "#/components/parameters/Cursor"}
+      responses:
+        "200": {$ref: "#/components/responses/EntryPage"}
+        default: {$ref: "#/components/responses/Problem"}
+  /entries/{entry_id}/share:
+    parameters: [{$ref: "#/components/parameters/EntryID"}]
+    post:
+      summary: Share a private entry with a circle (irreversible)
+      parameters: [{$ref: "#/components/parameters/IdempotencyKey"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [circle_id, version]
+              properties:
+                circle_id: {type: string, format: uuid}
+                version: {type: integer}
+      responses:
+        "200": {$ref: "#/components/responses/Entry"}
+        default: {$ref: "#/components/responses/Problem"}
+  /circles/{circle_id}/entries:
+    parameters: [{$ref: "#/components/parameters/CircleID"}]
+    get:
+      summary: Feed of shared entries, most recently shared first
+      parameters:
+        - {$ref: "#/components/parameters/Limit"}
+        - {$ref: "#/components/parameters/Cursor"}
+      responses:
+        "200": {$ref: "#/components/responses/EntryPage"}
+        default: {$ref: "#/components/responses/Problem"}
+    post:
+      summary: Create a draft for this circle
+      parameters: [{$ref: "#/components/parameters/IdempotencyKey"}]
+      requestBody: {$ref: "#/components/requestBodies/NewEntry"}
+      responses:
+        "201": {$ref: "#/components/responses/Entry"}
+        default: {$ref: "#/components/responses/Problem"}
+  /me/drafts:
+    get:
+      summary: My drafts, most recently saved first
+      parameters:
+        - {$ref: "#/components/parameters/Limit"}
+        - {$ref: "#/components/parameters/Cursor"}
+      responses:
+        "200": {$ref: "#/components/responses/EntryPage"}
+        default: {$ref: "#/components/responses/Problem"}
+  /entries/{entry_id}:
+    parameters: [{$ref: "#/components/parameters/EntryID"}]
+    get:
+      summary: Entry with paragraphs (drafts are visible to the author only)
+      responses:
+        "200": {$ref: "#/components/responses/Entry"}
+        default: {$ref: "#/components/responses/Problem"}
+    put:
+      summary: Save the whole document (autosave and edit after publish)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, source_language, template, paragraphs]
+              properties:
+                version: {type: integer, minimum: 1}
+                title: {type: [string, "null"], maxLength: 200}
+                source_language: {type: string}
+                template: {$ref: "#/components/schemas/Template"}
+                paragraphs:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    required: [id, body]
+                    properties:
+                      id: {type: string, format: uuid}
+                      body: {type: string, maxLength: 5000, description: Length in code points}
+      responses:
+        "200": {$ref: "#/components/responses/Entry"}
+        default: {$ref: "#/components/responses/Problem"}
+    delete:
+      summary: Soft delete (author only)
+      responses:
+        "204": {description: Deleted}
+        default: {$ref: "#/components/responses/Problem"}
+  /entries/{entry_id}/publish:
+    parameters: [{$ref: "#/components/parameters/EntryID"}]
+    post:
+      summary: Publish a draft (needs at least one paragraph)
+      parameters: [{$ref: "#/components/parameters/IdempotencyKey"}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [version], properties: {version: {type: integer}}}}}
+      responses:
+        "200": {$ref: "#/components/responses/Entry"}
+        default: {$ref: "#/components/responses/Problem"}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    CircleID: {name: circle_id, in: path, required: true, schema: {type: string, format: uuid}}
+    EntryID: {name: entry_id, in: path, required: true, schema: {type: string, format: uuid}}
+    Limit: {name: limit, in: query, schema: {type: integer, default: 20, minimum: 1, maximum: 100}}
+    Cursor: {name: cursor, in: query, schema: {type: string}}
+    IdempotencyKey: {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+  requestBodies:
+    NewEntry:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [source_language]
+            properties:
+              source_language: {type: string}
+              template: {$ref: "#/components/schemas/Template"}
+    Refresh:
+      required: true
+      content: {application/json: {schema: {type: object, required: [refresh_token], properties: {refresh_token: {type: string}}}}}
+  responses:
+    Problem:
+      description: Error
+      content: {application/problem+json: {schema: {$ref: "#/components/schemas/Problem"}}}
+    Session:
+      description: OK
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              access_token: {type: string}
+              access_expires_at: {type: string, format: date-time}
+              refresh_token: {type: string}
+              user: {$ref: "#/components/schemas/User"}
+    Entry:
+      description: OK
+      content: {application/json: {schema: {$ref: "#/components/schemas/Entry"}}}
+    EntryPage:
+      description: OK
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              items: {type: array, items: {$ref: "#/components/schemas/EntrySummary"}}
+              next_cursor: {type: [string, "null"]}
+  schemas:
+    Problem:
+      type: object
+      required: [title, status, code]
+      properties:
+        title: {type: string}
+        status: {type: integer}
+        code: {type: string}
+        detail: {type: string}
+    User:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        display_name: {type: string}
+        preferred_language: {type: string}
+        preferred_tone: {type: string, enum: [literal, natural, casual]}
+    Circle:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: [string, "null"]}
+        created_at: {type: string, format: date-time}
+    Template: {type: string, enum: [free, travel, review, movie, fiction, quick], default: free}
+    EntrySummary:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        circle_id: {type: [string, "null"], format: uuid, description: null means private}
+        author_id: {type: string, format: uuid}
+        title: {type: [string, "null"]}
+        source_language: {type: string}
+        template: {$ref: "#/components/schemas/Template"}
+        status: {type: string, enum: [draft, published]}
+        version: {type: integer}
+        published_at: {type: [string, "null"], format: date-time}
+        shared_at: {type: [string, "null"], format: date-time}
+        edited_at: {type: [string, "null"], format: date-time}
+        updated_at: {type: string, format: date-time}
+    Entry:
+      allOf:
+        - {$ref: "#/components/schemas/EntrySummary"}
+        - type: object
+          properties:
+            paragraphs:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: {type: string, format: uuid}
+                  body: {type: string}
