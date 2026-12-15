@@ -1,0 +1,548 @@
+{
+  "info": {
+    "name": "Duolune API",
+    "description": "Run `make seed` and `make run-api`. Then, in the Variables tab (current value), paste access_token and refresh_token from `make dev-token user=stella` into accessToken and refreshToken, and access_token from `make dev-token user=yichen` into otherAccessToken. Access tokens expire after JWT_ACCESS_TTL (15m). Do not save real tokens into this file. Run the folders top to bottom.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "refreshToken",
+      "value": ""
+    },
+    {
+      "key": "otherAccessToken",
+      "value": ""
+    },
+    {
+      "key": "circleId",
+      "value": "00000000-0000-7000-8000-000000000010"
+    },
+    {
+      "key": "entryId",
+      "value": ""
+    },
+    {
+      "key": "version",
+      "value": ""
+    },
+    {
+      "key": "paragraphId",
+      "value": ""
+    },
+    {
+      "key": "appleIdentityToken",
+      "value": ""
+    },
+    {
+      "key": "appleNonce",
+      "value": ""
+    },
+    {
+      "key": "newCircleId",
+      "value": ""
+    },
+    {
+      "key": "inviteCode",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Basics",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/healthz",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Me",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/me"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Circles and invites",
+      "item": [
+        {
+          "name": "Create circle",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/circles",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"name\": \"우리 일기\"}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code < 300) pm.collectionVariables.set('newCircleId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "My circles",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/circles",
+            "header": []
+          }
+        },
+        {
+          "name": "Create invite",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/circles/{{newCircleId}}/invites",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code < 300) pm.collectionVariables.set('inviteCode', pm.response.json().code);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Other user redeems",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/invites/redeem",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"code\": \"{{inviteCode}}\"}"
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{otherAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Private diary and share",
+      "item": [
+        {
+          "name": "Create private draft",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 201) {",
+                  "  const b = pm.response.json();",
+                  "  pm.collectionVariables.set('entryId', b.id);",
+                  "  pm.collectionVariables.set('version', b.version);",
+                  "  pm.collectionVariables.set('paragraphId', pm.variables.replaceIn('{{$guid}}'));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/entries",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"source_language\": \"ko\", \"template\": \"free\"}"
+            }
+          }
+        },
+        {
+          "name": "Save draft (autosave)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) pm.collectionVariables.set('version', pm.response.json().version);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "url": "{{baseUrl}}/v1/entries/{{entryId}}",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"version\": {{version}}, \"title\": \"첫 일기\", \"source_language\": \"ko\", \"template\": \"free\", \"paragraphs\": [{\"id\": \"{{paragraphId}}\", \"body\": \"오늘의 일기\"}]}"
+            }
+          }
+        },
+        {
+          "name": "My drafts",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/me/drafts?limit=20"
+          }
+        },
+        {
+          "name": "Publish",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) pm.collectionVariables.set('version', pm.response.json().version);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/entries/{{entryId}}/publish",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"version\": {{version}}}"
+            }
+          }
+        },
+        {
+          "name": "My private entries",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/me/entries?limit=20"
+          }
+        },
+        {
+          "name": "Other user cannot read yet (404)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/entries/{{entryId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{otherAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Share with circle",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) pm.collectionVariables.set('version', pm.response.json().version);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/entries/{{entryId}}/share",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"circle_id\": \"{{circleId}}\", \"version\": {{version}}}"
+            }
+          }
+        },
+        {
+          "name": "Other user reads it",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/entries/{{entryId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{otherAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Circle feed",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/circles/{{circleId}}/entries?limit=20",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{otherAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete entry",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/v1/entries/{{entryId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Circle draft",
+      "item": [
+        {
+          "name": "Create draft in circle",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 201) pm.collectionVariables.set('entryId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/circles/{{circleId}}/entries",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"source_language\": \"ko\", \"template\": \"free\"}"
+            }
+          }
+        },
+        {
+          "name": "Get entry",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/entries/{{entryId}}"
+          }
+        },
+        {
+          "name": "Delete entry",
+          "request": {
+            "method": "DELETE",
+            "url": "{{baseUrl}}/v1/entries/{{entryId}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Session",
+      "item": [
+        {
+          "name": "Refresh token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const b = pm.response.json();",
+                  "  pm.collectionVariables.set('accessToken', b.access_token);",
+                  "  pm.collectionVariables.set('refreshToken', b.refresh_token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/auth/refresh",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"refresh_token\": \"{{refreshToken}}\"}"
+            }
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/auth/logout",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"refresh_token\": \"{{refreshToken}}\"}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sign in with Apple (needs a real device token)",
+      "item": [
+        {
+          "name": "Sign in",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const b = pm.response.json();",
+                  "  pm.collectionVariables.set('accessToken', b.access_token);",
+                  "  pm.collectionVariables.set('refreshToken', b.refresh_token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/auth/apple",
+            "auth": {
+              "type": "noauth"
+            },
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"identity_token\": \"{{appleIdentityToken}}\", \"nonce\": \"{{appleNonce}}\", \"display_name\": \"Tester\", \"preferred_language\": \"ko\"}"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
